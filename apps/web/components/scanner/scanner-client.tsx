@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Anomaly, Zone } from "@evs/shared";
 import { AnomalyEnum } from "@evs/shared";
 import { Button } from "@/components/ui/button";
-import { createTask, fetchZoneByQr, requestPresignedUpload, uploadBeforePhoto } from "@/lib/api";
+import { createTask, fetchZoneByQr, requestPresignedUpload, uploadProofPhoto } from "@/lib/api";
 import {
   startDetectionLoop,
   warmDetector,
@@ -217,12 +217,18 @@ export function ScannerClient({ qrCode }: Props) {
     setError(null);
     try {
       const contentType = "image/jpeg";
-      const presigned = await requestPresignedUpload({ contentType, mediaType: "BEFORE" });
-      await uploadBeforePhoto(
+      const presigned = await requestPresignedUpload({
+        contentType,
+        mediaType: "BEFORE",
+        contentLength: snapshotBlob.size,
+      });
+      await uploadProofPhoto(
         presigned.uploadUrl,
         snapshotBlob,
         contentType,
-        presigned.headers
+        "staff",
+        presigned.headers,
+        { method: presigned.method ?? "PUT", fields: presigned.fields }
       );
       const created = await createTask({
         zoneId: zone.id,

@@ -62,10 +62,12 @@ export const TaskSchema = z.object({
 });
 export type Task = z.infer<typeof TaskSchema>;
 
-/** Request a temporary R2 PUT URL before uploading binary from the browser. */
+/** Request a temporary R2 upload URL before uploading binary from the browser. */
 export const PresignedUploadRequestSchema = z.object({
   contentType: z.string().default("image/jpeg"),
   mediaType: MediaTypeEnum.default("BEFORE"),
+  /** Declared payload size — must be within 1KB…1.5MB hard cap. */
+  contentLength: z.number().int().positive(),
 });
 export type PresignedUploadRequest = z.infer<typeof PresignedUploadRequestSchema>;
 
@@ -75,6 +77,10 @@ export const PresignedUploadSchema = z.object({
   objectKey: z.string().min(1),
   headers: z.record(z.string()).optional(),
   expiresInSeconds: z.number().int().positive(),
+  method: z.enum(["PUT", "POST"]).default("PUT"),
+  fields: z.record(z.string()).optional(),
+  contentLengthMin: z.number().int().positive().optional(),
+  contentLengthMax: z.number().int().positive().optional(),
 });
 export type PresignedUpload = z.infer<typeof PresignedUploadSchema>;
 

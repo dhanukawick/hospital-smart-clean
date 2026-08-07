@@ -177,10 +177,17 @@ export function CleanerQueueClient() {
     try {
       const contentType = "image/jpeg";
       const presigned = await requestPresignedUpload(
-        { contentType, mediaType: "AFTER" },
+        { contentType, mediaType: "AFTER", contentLength: blob.size },
         "cleaner"
       );
-      await uploadProofPhoto(presigned.uploadUrl, blob, contentType, "cleaner", presigned.headers);
+      await uploadProofPhoto(
+        presigned.uploadUrl,
+        blob,
+        contentType,
+        "cleaner",
+        presigned.headers,
+        { method: presigned.method ?? "PUT", fields: presigned.fields }
+      );
       const done = await completeTask(selected.id, {
         afterMediaFileUrl: presigned.fileUrl,
         afterMediaObjectKey: presigned.objectKey,

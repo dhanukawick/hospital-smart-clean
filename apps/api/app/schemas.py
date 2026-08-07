@@ -69,6 +69,10 @@ class PresignedUpload(BaseModel):
     objectKey: str
     headers: dict[str, str] = Field(default_factory=dict)
     expiresInSeconds: int = 300
+    method: Literal["PUT", "POST"] = "PUT"
+    fields: dict[str, str] = Field(default_factory=dict)
+    contentLengthMin: int = 1024
+    contentLengthMax: int = 1_572_864
 
 
 class TaskCreateResponse(BaseModel):

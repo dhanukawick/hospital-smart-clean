@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.workos import AuthContext, get_auth_context
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import enforce_upload_rate_limit
+from app.core.upload_limits import assert_upload_content_length
 from app.db.session import get_db_session
 from app.schemas import (
     MediaType,
@@ -103,9 +105,12 @@ async def get_presigned_url(
     request: Request,
     contentType: str = Query(default="image/jpeg", alias="contentType"),
     mediaType: MediaType = Query(default="BEFORE", alias="mediaType"),
+    contentLength: int = Query(..., alias="contentLength", ge=1),
     auth: AuthContext = Depends(get_auth_context),
+    _: None = Depends(enforce_upload_rate_limit),
     settings: Settings = Depends(get_settings),
 ) -> PresignedUpload:
+    assert_upload_content_length(contentLength)
     api_base = str(request.base_url).rstrip("/")
     return await create_presigned_upload(
         settings=settings,
@@ -113,6 +118,7 @@ async def get_presigned_url(
         content_type=contentType,
         media_type=mediaType,
         api_base_url=api_base,
+        content_length=contentLength,
     )
 
 
@@ -389,6 +395,7 @@ async def complete_task(
 async def create_task(
     body: TaskCreate,
     auth: AuthContext = Depends(get_auth_context),
+    _: None = Depends(enforce_upload_rate_limit),
     session: AsyncSession = Depends(get_db_session),
 ) -> TaskCreateResponse:
     assert_tenant_owns_object_key(str(auth.tenant_id), body.beforeMediaObjectKey)

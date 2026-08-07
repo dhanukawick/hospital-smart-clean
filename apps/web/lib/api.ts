@@ -82,21 +82,38 @@ export async function fetchZoneByQr(qrCode: string): Promise<Zone> {
   return ZoneSchema.parse(await res.json());
 }
 
+const UPLOAD_MIN_BYTES = 1024;
+const UPLOAD_MAX_BYTES = 1_572_864;
+
 export async function requestPresignedUpload(
-  options?: {
+  options: {
     contentType?: string;
     mediaType?: "BEFORE" | "AFTER";
+    contentLength: number;
   },
   persona: AuthPersona = "staff"
 ): Promise<PresignedUpload> {
-  const contentType = options?.contentType ?? "image/jpeg";
-  const mediaType = options?.mediaType ?? "BEFORE";
-  const qs = new URLSearchParams({ contentType, mediaType });
+  const contentType = options.contentType ?? "image/jpeg";
+  const mediaType = options.mediaType ?? "BEFORE";
+  const contentLength = options.contentLength;
+  if (contentLength < UPLOAD_MIN_BYTES || contentLength > UPLOAD_MAX_BYTES) {
+    throw new Error(
+      `Photo must be between 1KB and 1.5MB (got ${contentLength} bytes)`
+    );
+  }
+  const qs = new URLSearchParams({
+    contentType,
+    mediaType,
+    contentLength: String(contentLength),
+  });
   const res = await fetch(`${API_URL}/tasks/presigned-url?${qs}`, {
     headers: authHeaders(persona, false),
     cache: "no-store",
   });
   if (!res.ok) {
+    if (res.status === 429) {
+      throw new Error("Too many uploads — wait a minute and try again");
+    }
     const detail = await res.text();
     throw new Error(detail || `Presign failed (${res.status})`);
   }
@@ -104,8 +121,11 @@ export async function requestPresignedUpload(
 }
 
 function assertImageBlob(blob: Blob) {
-  if (!blob || blob.size < 100) {
-    throw new Error("Captured image is empty — retake the photo and try again");
+  if (!blob || blob.size < UPLOAD_MIN_BYTES) {
+    throw new Error("Captured image is too small — retake the photo and try again");
+  }
+  if (blob.size > UPLOAD_MAX_BYTES) {
+    throw new Error("Captured image exceeds 1.5MB — retake with lower quality");
   }
 }
 
@@ -114,21 +134,17 @@ export async function uploadProofPhoto(
   blob: Blob,
   contentType: string,
   persona: AuthPersona = "staff",
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  options?: { method?: "PUT" | "POST"; fields?: Record<string, string> }
 ) {
   assertImageBlob(blob);
 
+  const method = options?.method ?? "PUT";
+  const fields = options?.fields ?? {};
   const isApiProxy = uploadUrl.includes("/tasks/r2-upload/") || uploadUrl.includes("/uploads/mock/");
-  const headers: Record<string, string> = {
-    "Content-Type": contentType,
-    ...(extraHeaders ?? {}),
-  };
-  if (isApiProxy) {
-    headers.Authorization = `Bearer ${tokenFor(persona)}`;
-  }
 
-  const body = await blob.arrayBuffer();
-  const head = new Uint8Array(body.slice(0, 8));
+  const bodyBuffer = await blob.arrayBuffer();
+  const head = new Uint8Array(bodyBuffer.slice(0, 8));
   const jpeg = head[0] === 0xff && head[1] === 0xd8;
   const png = head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
   if (!jpeg && !png) {
@@ -136,15 +152,41 @@ export async function uploadProofPhoto(
   }
 
   try {
-    const res = await fetch(uploadUrl, {
-      method: "PUT",
-      headers,
-      body,
-      mode: "cors",
-      credentials: "omit",
-      cache: "no-store",
-    });
+    let res: Response;
+    if (method === "POST") {
+      const form = new FormData();
+      for (const [key, value] of Object.entries(fields)) {
+        form.append(key, value);
+      }
+      form.append("file", new Blob([bodyBuffer], { type: contentType }), "proof.jpg");
+      res = await fetch(uploadUrl, {
+        method: "POST",
+        body: form,
+        mode: "cors",
+        credentials: "omit",
+        cache: "no-store",
+      });
+    } else {
+      const headers: Record<string, string> = {
+        "Content-Type": contentType,
+        ...(extraHeaders ?? {}),
+      };
+      if (isApiProxy) {
+        headers.Authorization = `Bearer ${tokenFor(persona)}`;
+      }
+      res = await fetch(uploadUrl, {
+        method: "PUT",
+        headers,
+        body: bodyBuffer,
+        mode: "cors",
+        credentials: "omit",
+        cache: "no-store",
+      });
+    }
     if (!res.ok) {
+      if (res.status === 429) {
+        throw new Error("Too many uploads — wait a minute and try again");
+      }
       const detail = await res.text().catch(() => "");
       throw new Error(detail || `Upload failed (${res.status})`);
     }

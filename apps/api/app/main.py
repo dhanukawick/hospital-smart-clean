@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings
+from app.core.upload_limits import assert_upload_content_length
 from app.routers import admin, health, tasks, zones
 
 settings = get_settings()
@@ -41,6 +42,7 @@ app.include_router(admin.router)
 async def mock_r2_upload(object_path: str, request: Request) -> JSONResponse:
     """Local stand-in for Cloudflare R2 PUT when USE_MOCK_R2=true."""
     body = await request.body()
+    assert_upload_content_length(len(body))
     dest = uploads_dir / object_path
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(body)

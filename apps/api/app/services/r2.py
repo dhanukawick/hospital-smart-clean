@@ -7,6 +7,11 @@ from botocore.config import Config
 from fastapi import HTTPException, status
 
 from app.core.config import Settings
+from app.core.upload_limits import (
+    UPLOAD_MAX_BYTES,
+    UPLOAD_MIN_BYTES,
+    assert_upload_content_length,
+)
 from app.schemas import PresignedUpload
 
 PRESIGN_TTL_SECONDS = 300  # 5 minutes
@@ -118,11 +123,7 @@ async def put_object_bytes(
     content_type: str,
 ) -> None:
     """Server-side PutObject into Cloudflare R2 (used by authenticated upload proxy)."""
-    if len(body) < 100:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Image payload too small — capture may have failed",
-        )
+    assert_upload_content_length(len(body))
     # Basic JPEG / PNG magic-byte guard against corrupt uploads
     is_jpeg = body[:2] == b"\xff\xd8"
     is_png = body[:8] == b"\x89PNG\r\n\x1a\n"
@@ -166,6 +167,7 @@ async def create_presigned_upload(
     content_type: str,
     media_type: str = "BEFORE",
     api_base_url: str = "http://127.0.0.1:8000",
+    content_length: int | None = None,
 ) -> PresignedUpload:
     """
     Allocate a tenant-scoped object key and return an upload URL.
@@ -173,11 +175,22 @@ async def create_presigned_upload(
     By default (`R2_BROWSER_DIRECT_UPLOAD=false`) the upload URL points at our
     authenticated API proxy, which streams bytes into R2 — this avoids browser↔R2
     CORS failures (common cause of "Failed to fetch" + corrupt objects).
+
+    When `content_length` is provided it must fall within the hard 1KB–1.5MB cap.
+    Direct browser→R2 mode uses a POST policy with `content-length-range`.
     """
+    if content_length is not None:
+        assert_upload_content_length(content_length)
+
     object_key = build_object_key(
         tenant_id=tenant_id, media_type=media_type, content_type=content_type
     )
     base = api_base_url.rstrip("/")
+    length_headers = {
+        "Content-Type": content_type,
+        "X-Upload-Min-Bytes": str(UPLOAD_MIN_BYTES),
+        "X-Upload-Max-Bytes": str(UPLOAD_MAX_BYTES),
+    }
 
     if settings.use_mock_r2:
         file_url = (
@@ -189,8 +202,11 @@ async def create_presigned_upload(
             uploadUrl=f"{base}/uploads/mock/{object_key}",
             fileUrl=file_url,
             objectKey=object_key,
-            headers={"Content-Type": content_type},
+            headers=length_headers,
             expiresInSeconds=PRESIGN_TTL_SECONDS,
+            method="PUT",
+            contentLengthMin=UPLOAD_MIN_BYTES,
+            contentLengthMax=UPLOAD_MAX_BYTES,
         )
 
     _assert_r2_credentials(settings)
@@ -201,8 +217,11 @@ async def create_presigned_upload(
             uploadUrl=f"{base}/tasks/r2-upload/{object_key}",
             fileUrl=file_url,
             objectKey=object_key,
-            headers={"Content-Type": content_type},
+            headers=length_headers,
             expiresInSeconds=PRESIGN_TTL_SECONDS,
+            method="PUT",
+            contentLengthMin=UPLOAD_MIN_BYTES,
+            contentLengthMax=UPLOAD_MAX_BYTES,
         )
 
     endpoint = _endpoint(settings)
@@ -215,20 +234,27 @@ async def create_presigned_upload(
         region_name="auto",
         config=Config(signature_version="s3v4"),
     ) as s3:
-        upload_url = await s3.generate_presigned_url(
-            ClientMethod="put_object",
-            Params={
-                "Bucket": settings.r2_bucket_name,
-                "Key": object_key,
-                "ContentType": content_type,
-            },
+        # POST policy is required to enforce content-length-range on the object store.
+        post = await s3.generate_presigned_post(
+            Bucket=settings.r2_bucket_name,
+            Key=object_key,
+            Fields={"Content-Type": content_type},
+            Conditions=[
+                {"Content-Type": content_type},
+                ["content-length-range", UPLOAD_MIN_BYTES, UPLOAD_MAX_BYTES],
+            ],
             ExpiresIn=PRESIGN_TTL_SECONDS,
         )
 
+    fields = {str(k): str(v) for k, v in (post.get("fields") or {}).items()}
     return PresignedUpload(
-        uploadUrl=upload_url,
+        uploadUrl=str(post["url"]),
         fileUrl=file_url,
         objectKey=object_key,
-        headers={"Content-Type": content_type},
+        headers=length_headers,
         expiresInSeconds=PRESIGN_TTL_SECONDS,
+        method="POST",
+        fields=fields,
+        contentLengthMin=UPLOAD_MIN_BYTES,
+        contentLengthMax=UPLOAD_MAX_BYTES,
     )

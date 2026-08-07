@@ -25,7 +25,8 @@
   - [x] Admin dashboard UI (`/admin/dashboard`) — KPIs, hot-zone grid, PDF export action.
   - [ ] Signed PDF compliance report compiler.
   - [x] Production hosting blueprints (Dockerfile, CORS `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`, env ledger in `README.md`).
-  - [ ] Production hosting go-live (configure Railway + Vercel dashboards using the ledger below).
+  - [x] Production hosting go-live (Vercel web + Railway API wired).
+  - [x] Interim security shields: alpha PIN gate (`INTERNAL_ACCESS_PIN`), 1KB–1.5MB upload cap, 3 uploads/60s IP rate limit.
 
 ## Production env handoff checklist (teammate copy-paste)
 
