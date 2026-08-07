@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,7 +12,12 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://evs:evs_dev_password@localhost:5432/hospital_evs"
     database_url_sync: str = "postgresql://evs:evs_dev_password@localhost:5432/hospital_evs"
     redis_url: str = "redis://localhost:6379/0"
-    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    # Production: set ALLOWED_ORIGINS to the live Vercel origin(s), comma-separated.
+    # CORS_ORIGINS remains accepted for local .env compatibility.
+    allowed_origins: str = Field(
+        default="http://localhost:3000,http://127.0.0.1:3000",
+        validation_alias=AliasChoices("ALLOWED_ORIGINS", "CORS_ORIGINS", "allowed_origins", "cors_origins"),
+    )
     auth_mode: str = "mock"
     workos_api_key: str = ""
     workos_client_id: str = ""
@@ -28,7 +34,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
 
     @property
     def r2_mode(self) -> str:

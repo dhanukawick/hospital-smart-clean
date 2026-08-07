@@ -17,7 +17,18 @@ import {
   type Zone,
 } from "@evs/shared";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+/**
+ * Backend base URL.
+ * Production (Vercel): set NEXT_PUBLIC_API_URL to the Railway public API origin.
+ * Local: falls back to the loopback FastAPI port.
+ */
+function resolveApiUrl(): string {
+  const fromEnv = process.env.NEXT_PUBLIC_API_URL?.trim();
+  const base = fromEnv && fromEnv.length > 0 ? fromEnv : "http://localhost:8000";
+  return base.replace(/\/+$/, "");
+}
+
+const API_URL = resolveApiUrl();
 
 /** Staff scanner uses nurse token; cleaner queue uses cleaner token; admin dashboard uses admin. */
 export type AuthPersona = "staff" | "cleaner" | "admin";

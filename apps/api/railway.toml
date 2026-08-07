@@ -1,0 +1,12 @@
+# Railway service config — set Root Directory to `apps/api` in the Railway UI
+# (or deploy from this folder). Dockerfile is used for the build.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5

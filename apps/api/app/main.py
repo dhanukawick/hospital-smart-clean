@@ -16,12 +16,15 @@ app = FastAPI(
     description="Multi-tenant Environmental Services API (Increment 1)",
 )
 
+# Browser origins allowed to call this API. Sourced from ALLOWED_ORIGINS
+# (comma-separated). Empty / unknown origins are rejected by the CORS middleware.
+_allowed = settings.cors_origin_list
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
+    allow_origins=_allowed,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
 uploads_dir = Path("uploads")
