@@ -17,6 +17,19 @@ from app.schemas import PresignedUpload
 PRESIGN_TTL_SECONDS = 300  # 5 minutes
 
 
+def _s3_config() -> Config:
+    """
+    R2 is S3-compatible but does not accept AWS SDK default integrity checksums
+    introduced in botocore/boto3 >= 1.36 (causes opaque PutObject 500s).
+    """
+    return Config(
+        signature_version="s3v4",
+        s3={"addressing_style": "path"},
+        request_checksum_calculation="when_required",
+        response_checksum_validation="when_required",
+    )
+
+
 def _endpoint(settings: Settings) -> str:
     if settings.r2_endpoint:
         return settings.r2_endpoint.rstrip("/")
@@ -106,7 +119,7 @@ async def create_presigned_get(
         aws_access_key_id=settings.r2_access_key_id,
         aws_secret_access_key=settings.r2_secret_access_key,
         region_name="auto",
-        config=Config(signature_version="s3v4"),
+        config=_s3_config(),
     ) as s3:
         return await s3.generate_presigned_url(
             ClientMethod="get_object",
@@ -144,20 +157,28 @@ async def put_object_bytes(
     _assert_r2_credentials(settings)
     endpoint = _endpoint(settings)
     session = aioboto3.Session()
-    async with session.client(
-        "s3",
-        endpoint_url=endpoint,
-        aws_access_key_id=settings.r2_access_key_id,
-        aws_secret_access_key=settings.r2_secret_access_key,
-        region_name="auto",
-        config=Config(signature_version="s3v4"),
-    ) as s3:
-        await s3.put_object(
-            Bucket=settings.r2_bucket_name,
-            Key=object_key,
-            Body=body,
-            ContentType=content_type,
-        )
+    try:
+        async with session.client(
+            "s3",
+            endpoint_url=endpoint,
+            aws_access_key_id=settings.r2_access_key_id,
+            aws_secret_access_key=settings.r2_secret_access_key,
+            region_name="auto",
+            config=_s3_config(),
+        ) as s3:
+            await s3.put_object(
+                Bucket=settings.r2_bucket_name,
+                Key=object_key,
+                Body=body,
+                ContentType=content_type,
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 — surface R2 failures as JSON 502
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"R2 upload failed: {exc.__class__.__name__}: {exc}",
+        ) from exc
 
 
 async def create_presigned_upload(
@@ -232,7 +253,7 @@ async def create_presigned_upload(
         aws_access_key_id=settings.r2_access_key_id,
         aws_secret_access_key=settings.r2_secret_access_key,
         region_name="auto",
-        config=Config(signature_version="s3v4"),
+        config=_s3_config(),
     ) as s3:
         # POST policy is required to enforce content-length-range on the object store.
         post = await s3.generate_presigned_post(
