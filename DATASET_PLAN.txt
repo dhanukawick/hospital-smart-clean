@@ -1,0 +1,5 @@
+=== FUTURE AI DATASET TODO LIST ===
+1. Collect 150-200 photos of floor anomalies (kitchen/bathroom tiles).
+2. Label classes explicitly as: 'liquid_spill', 'debris', 'blood_spill'.
+3. Train model on Roboflow / YOLOv11 and export as format: ONNX.
+4. Save the finalized file to: /apps/web/public/models/yolov11-nano.onnx

@@ -1,0 +1,27 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f3f7f5;
+  --ink: #102a23;
+  --accent: #0b6e4f;
+}
+
+html,
+body {
+  min-height: 100%;
+  background:
+    radial-gradient(120% 80% at 10% -10%, #d7ebe2 0%, transparent 55%),
+    radial-gradient(90% 60% at 100% 0%, #e8f0ec 0%, transparent 45%),
+    var(--bg);
+  color: var(--ink);
+}
+
+body {
+  margin: 0;
+}
+
+* {
+  box-sizing: border-box;
+}

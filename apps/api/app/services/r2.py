@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+from uuid import uuid4
+
+import aioboto3
+from botocore.config import Config
+from fastapi import HTTPException, status
+
+from app.core.config import Settings
+from app.schemas import PresignedUpload
+
+PRESIGN_TTL_SECONDS = 300  # 5 minutes
+
+
+def _endpoint(settings: Settings) -> str:
+    if settings.r2_endpoint:
+        return settings.r2_endpoint.rstrip("/")
+    if settings.r2_account_id:
+        return f"https://{settings.r2_account_id}.r2.cloudflarestorage.com"
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="R2_ENDPOINT or R2_ACCOUNT_ID must be configured",
+    )
+
+
+def _assert_r2_credentials(settings: Settings) -> None:
+    if not settings.r2_access_key_id or not settings.r2_secret_access_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="R2 credentials missing (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY)",
+        )
+
+
+def build_object_key(*, tenant_id: str, media_type: str, content_type: str) -> str:
+    """Tenant-scoped, unguessable object key (UUID filename)."""
+    ext = "jpg"
+    if "png" in content_type:
+        ext = "png"
+    elif "webp" in content_type:
+        ext = "webp"
+    media = media_type.upper()
+    return f"tenants/{tenant_id}/proofs/{media}/{uuid4()}.{ext}"
+
+
+def public_file_url(settings: Settings, object_key: str) -> str:
+    base = (settings.r2_public_base_url or "").rstrip("/")
+    if base:
+        return f"{base}/{object_key}"
+    # Canonical reference when no public CDN domain is configured yet
+    endpoint = _endpoint(settings)
+    return f"{endpoint}/{settings.r2_bucket_name}/{object_key}"
+
+
+def assert_tenant_owns_object_key(tenant_id: str, object_key: str) -> None:
+    prefix = f"tenants/{tenant_id}/"
+    if not object_key.startswith(prefix):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Media object key is not scoped to the authenticated tenant",
+        )
+
+
+def assert_tenant_owns_file_url(tenant_id: str, file_url: str) -> None:
+    """Reject cross-tenant URL injection on task create."""
+    marker = f"tenants/{tenant_id}/"
+    if marker not in file_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Media file URL is not scoped to the authenticated tenant",
+        )
+
+
+def extract_object_key_from_file_url(file_url: str, bucket: str) -> str | None:
+    """Best-effort parse of tenants/... key from a stored file URL."""
+    marker = "tenants/"
+    idx = file_url.find(marker)
+    if idx >= 0:
+        return file_url[idx:].split("?")[0]
+    prefix = f"/{bucket}/"
+    if prefix in file_url:
+        return file_url.split(prefix, 1)[1].split("?")[0]
+    return None
+
+
+async def create_presigned_get(
+    *,
+    settings: Settings,
+    object_key: str,
+    expires_in: int = 900,
+) -> str:
+    """Temporary signed GET so cleaners can view private R2 proofs in <img>."""
+    if settings.use_mock_r2:
+        return f"http://127.0.0.1:{settings.api_port}/uploads/files/{object_key}"
+
+    _assert_r2_credentials(settings)
+    endpoint = _endpoint(settings)
+    session = aioboto3.Session()
+    async with session.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=settings.r2_access_key_id,
+        aws_secret_access_key=settings.r2_secret_access_key,
+        region_name="auto",
+        config=Config(signature_version="s3v4"),
+    ) as s3:
+        return await s3.generate_presigned_url(
+            ClientMethod="get_object",
+            Params={"Bucket": settings.r2_bucket_name, "Key": object_key},
+            ExpiresIn=expires_in,
+        )
+
+
+async def put_object_bytes(
+    *,
+    settings: Settings,
+    object_key: str,
+    body: bytes,
+    content_type: str,
+) -> None:
+    """Server-side PutObject into Cloudflare R2 (used by authenticated upload proxy)."""
+    if len(body) < 100:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Image payload too small — capture may have failed",
+        )
+    # Basic JPEG / PNG magic-byte guard against corrupt uploads
+    is_jpeg = body[:2] == b"\xff\xd8"
+    is_png = body[:8] == b"\x89PNG\r\n\x1a\n"
+    if not (is_jpeg or is_png):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Payload is not a valid JPEG/PNG image",
+        )
+
+    if settings.use_mock_r2:
+        from pathlib import Path
+
+        dest = Path("uploads") / object_key
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(body)
+        return
+
+    _assert_r2_credentials(settings)
+    endpoint = _endpoint(settings)
+    session = aioboto3.Session()
+    async with session.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=settings.r2_access_key_id,
+        aws_secret_access_key=settings.r2_secret_access_key,
+        region_name="auto",
+        config=Config(signature_version="s3v4"),
+    ) as s3:
+        await s3.put_object(
+            Bucket=settings.r2_bucket_name,
+            Key=object_key,
+            Body=body,
+            ContentType=content_type,
+        )
+
+
+async def create_presigned_upload(
+    *,
+    settings: Settings,
+    tenant_id: str,
+    content_type: str,
+    media_type: str = "BEFORE",
+    api_base_url: str = "http://127.0.0.1:8000",
+) -> PresignedUpload:
+    """
+    Allocate a tenant-scoped object key and return an upload URL.
+
+    By default (`R2_BROWSER_DIRECT_UPLOAD=false`) the upload URL points at our
+    authenticated API proxy, which streams bytes into R2 — this avoids browser↔R2
+    CORS failures (common cause of "Failed to fetch" + corrupt objects).
+    """
+    object_key = build_object_key(
+        tenant_id=tenant_id, media_type=media_type, content_type=content_type
+    )
+    base = api_base_url.rstrip("/")
+
+    if settings.use_mock_r2:
+        file_url = (
+            f"{settings.r2_public_base_url.rstrip('/')}/{object_key}"
+            if settings.r2_public_base_url
+            else f"{base}/uploads/files/{object_key}"
+        )
+        return PresignedUpload(
+            uploadUrl=f"{base}/uploads/mock/{object_key}",
+            fileUrl=file_url,
+            objectKey=object_key,
+            headers={"Content-Type": content_type},
+            expiresInSeconds=PRESIGN_TTL_SECONDS,
+        )
+
+    _assert_r2_credentials(settings)
+    file_url = public_file_url(settings, object_key)
+
+    if not settings.r2_browser_direct_upload:
+        return PresignedUpload(
+            uploadUrl=f"{base}/tasks/r2-upload/{object_key}",
+            fileUrl=file_url,
+            objectKey=object_key,
+            headers={"Content-Type": content_type},
+            expiresInSeconds=PRESIGN_TTL_SECONDS,
+        )
+
+    endpoint = _endpoint(settings)
+    session = aioboto3.Session()
+    async with session.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=settings.r2_access_key_id,
+        aws_secret_access_key=settings.r2_secret_access_key,
+        region_name="auto",
+        config=Config(signature_version="s3v4"),
+    ) as s3:
+        upload_url = await s3.generate_presigned_url(
+            ClientMethod="put_object",
+            Params={
+                "Bucket": settings.r2_bucket_name,
+                "Key": object_key,
+                "ContentType": content_type,
+            },
+            ExpiresIn=PRESIGN_TTL_SECONDS,
+        )
+
+    return PresignedUpload(
+        uploadUrl=upload_url,
+        fileUrl=file_url,
+        objectKey=object_key,
+        headers={"Content-Type": content_type},
+        expiresInSeconds=PRESIGN_TTL_SECONDS,
+    )
