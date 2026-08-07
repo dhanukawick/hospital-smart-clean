@@ -13,7 +13,19 @@ Multi-tenant Environmental Services (EVS) SaaS monorepo.
 | API | FastAPI (Python 3.12) + Docker | **Railway** (`apps/api`) |
 | DB | Neon PostgreSQL + RLS | Neon |
 | Objects | Cloudflare R2 (API proxy upload) | Cloudflare |
-| Auth | WorkOS (mock bearer in local/dev) | mock until WorkOS wired |
+| Auth | WorkOS (mock bearer in local/dev) | mock + interim PIN until WorkOS wired |
+
+## Live production
+
+| Surface | URL |
+| --- | --- |
+| Web | https://hospital-smart-clean-web.vercel.app |
+| API | https://hospital-smart-clean-production.up.railway.app |
+| Staff scan | https://hospital-smart-clean-web.vercel.app/scan/QR-ER-01 |
+| Cleaner queue | https://hospital-smart-clean-web.vercel.app/cleaner/queue |
+| Admin dashboard | https://hospital-smart-clean-web.vercel.app/admin/dashboard |
+
+Alpha routes require `INTERNAL_ACCESS_PIN` on Vercel. Project status / next sprint: see `PROGRESS.md`.
 
 ## Quick start (local)
 
