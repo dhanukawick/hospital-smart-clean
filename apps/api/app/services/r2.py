@@ -21,20 +21,31 @@ def _s3_config() -> Config:
     """
     R2 is S3-compatible but does not accept AWS SDK default integrity checksums
     introduced in botocore/boto3 >= 1.36 (causes opaque PutObject 500s).
+    Match Cloudflare's boto3 guidance (no forced path-style addressing).
     """
     return Config(
         signature_version="s3v4",
-        s3={"addressing_style": "path"},
         request_checksum_calculation="when_required",
         response_checksum_validation="when_required",
     )
 
 
+def _clean(value: str) -> str:
+    """Strip whitespace/quotes often introduced when pasting into Railway."""
+    return (value or "").strip().strip('"').strip("'")
+
+
 def _endpoint(settings: Settings) -> str:
-    if settings.r2_endpoint:
-        return settings.r2_endpoint.rstrip("/")
-    if settings.r2_account_id:
-        return f"https://{settings.r2_account_id}.r2.cloudflarestorage.com"
+    endpoint = _clean(settings.r2_endpoint)
+    account_id = _clean(settings.r2_account_id)
+    if endpoint:
+        # Reject mistaken values like https://...r2.cloudflarestorage.com/bucket
+        endpoint = endpoint.rstrip("/")
+        if endpoint.endswith("/" + _clean(settings.r2_bucket_name)):
+            endpoint = endpoint[: -(len(_clean(settings.r2_bucket_name)) + 1)]
+        return endpoint
+    if account_id:
+        return f"https://{account_id}.r2.cloudflarestorage.com"
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="R2_ENDPOINT or R2_ACCOUNT_ID must be configured",
@@ -42,7 +53,7 @@ def _endpoint(settings: Settings) -> str:
 
 
 def _assert_r2_credentials(settings: Settings) -> None:
-    if not settings.r2_access_key_id or not settings.r2_secret_access_key:
+    if not _clean(settings.r2_access_key_id) or not _clean(settings.r2_secret_access_key):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="R2 credentials missing (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY)",
@@ -116,14 +127,14 @@ async def create_presigned_get(
     async with session.client(
         "s3",
         endpoint_url=endpoint,
-        aws_access_key_id=settings.r2_access_key_id,
-        aws_secret_access_key=settings.r2_secret_access_key,
+        aws_access_key_id=_clean(settings.r2_access_key_id),
+        aws_secret_access_key=_clean(settings.r2_secret_access_key),
         region_name="auto",
         config=_s3_config(),
     ) as s3:
         return await s3.generate_presigned_url(
             ClientMethod="get_object",
-            Params={"Bucket": settings.r2_bucket_name, "Key": object_key},
+            Params={"Bucket": _clean(settings.r2_bucket_name), "Key": object_key},
             ExpiresIn=expires_in,
         )
 
@@ -156,18 +167,21 @@ async def put_object_bytes(
 
     _assert_r2_credentials(settings)
     endpoint = _endpoint(settings)
+    access_key = _clean(settings.r2_access_key_id)
+    secret_key = _clean(settings.r2_secret_access_key)
+    bucket = _clean(settings.r2_bucket_name) or "hospital-evs-proofs"
     session = aioboto3.Session()
     try:
         async with session.client(
             "s3",
             endpoint_url=endpoint,
-            aws_access_key_id=settings.r2_access_key_id,
-            aws_secret_access_key=settings.r2_secret_access_key,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
             region_name="auto",
             config=_s3_config(),
         ) as s3:
             await s3.put_object(
-                Bucket=settings.r2_bucket_name,
+                Bucket=bucket,
                 Key=object_key,
                 Body=body,
                 ContentType=content_type,
@@ -175,6 +189,16 @@ async def put_object_bytes(
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 — surface R2 failures as JSON 502
+        msg = str(exc)
+        if "SignatureDoesNotMatch" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=(
+                    "R2 SignatureDoesNotMatch — Railway R2_ACCESS_KEY_ID / "
+                    "R2_SECRET_ACCESS_KEY / R2_ENDPOINT do not match the Cloudflare token. "
+                    "Re-paste them exactly (no quotes/spaces) and redeploy."
+                ),
+            ) from exc
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"R2 upload failed: {exc.__class__.__name__}: {exc}",
@@ -250,14 +274,14 @@ async def create_presigned_upload(
     async with session.client(
         "s3",
         endpoint_url=endpoint,
-        aws_access_key_id=settings.r2_access_key_id,
-        aws_secret_access_key=settings.r2_secret_access_key,
+        aws_access_key_id=_clean(settings.r2_access_key_id),
+        aws_secret_access_key=_clean(settings.r2_secret_access_key),
         region_name="auto",
         config=_s3_config(),
     ) as s3:
         # POST policy is required to enforce content-length-range on the object store.
         post = await s3.generate_presigned_post(
-            Bucket=settings.r2_bucket_name,
+            Bucket=_clean(settings.r2_bucket_name),
             Key=object_key,
             Fields={"Content-Type": content_type},
             Conditions=[
