@@ -167,9 +167,11 @@ export async function uploadProofPhoto(
         cache: "no-store",
       });
     } else {
+      // Only forward Content-Type from presign metadata. Extra keys like
+      // X-Upload-* are not CORS-allowed and cause "Failed to fetch".
       const headers: Record<string, string> = {
-        "Content-Type": contentType,
-        ...(extraHeaders ?? {}),
+        "Content-Type":
+          (extraHeaders && extraHeaders["Content-Type"]) || contentType,
       };
       if (isApiProxy) {
         headers.Authorization = `Bearer ${tokenFor(persona)}`;

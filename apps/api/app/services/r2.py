@@ -186,10 +186,10 @@ async def create_presigned_upload(
         tenant_id=tenant_id, media_type=media_type, content_type=content_type
     )
     base = api_base_url.rstrip("/")
+    # Only echo-safe request headers belong here. Size caps are exposed via
+    # contentLengthMin/Max — do NOT put X-Upload-* here or browsers CORS-fail the PUT.
     length_headers = {
         "Content-Type": content_type,
-        "X-Upload-Min-Bytes": str(UPLOAD_MIN_BYTES),
-        "X-Upload-Max-Bytes": str(UPLOAD_MAX_BYTES),
     }
 
     if settings.use_mock_r2:
